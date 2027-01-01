@@ -84,6 +84,7 @@ module tb_counter #(
 
     // TODO: remaining scenarios from spec section 7 (done: 1, 4)
     // TODO: random phase (see below)
+    // new file will get added with individual testcases from now. You will have only a tb_top
 
     $display("%0d checks, %0d errors", checks, errors);
     // The Makefile searches the log for these exact strings
