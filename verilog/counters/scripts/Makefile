@@ -16,6 +16,7 @@ SHELL       := /bin/bash
 
 # ---------------- User options ----------------
 WIDTH   ?= 8
+TEST    ?= all
 GUI     ?= 0
 WAVES   ?= 0
 NTESTS  ?= 20000
@@ -34,6 +35,9 @@ TB_FILE  ?= $(ROOT)/tb/tb_counter.sv
 TB_TOP   ?= tb_counter
 PASS_STR ?= TEST PASSED
 override TB_FILE := $(abspath $(TB_FILE))
+# Testcase files, one per test, included by the testbench
+TEST_DIR   := $(dir $(TB_FILE))tests
+TEST_FILES := $(wildcard $(TEST_DIR)/*.svh)
 
 # Each width has its own directories, so parallel runs do not collide.
 WORK  := $(ROOT)/work
@@ -41,9 +45,9 @@ SIM   := $(WORK)/sim_w$(WIDTH)
 GATE  := $(WORK)/gate_w$(WIDTH)
 SYN   := $(WORK)/synth_w$(WIDTH)
 
-XSIM_ARGS := -testplusarg NTESTS=$(NTESTS) -testplusarg SEED=$(SEED) -testplusarg EXH_MAX=$(EXH_MAX)
+XSIM_ARGS := -testplusarg TEST=$(TEST) -testplusarg NTESTS=$(NTESTS) -testplusarg SEED=$(SEED) -testplusarg EXH_MAX=$(EXH_MAX)
 
-.PHONY: help lint sim waves regress synth synth-sweep gatesim schematic all clean need-display FORCE
+.PHONY: help lint sim list-tests waves regress synth synth-sweep gatesim schematic all clean need-display FORCE
 .DEFAULT_GOAL := help
 
 help:
@@ -51,6 +55,8 @@ help:
 	@echo ""
 	@echo "  lint         static RTL checks (Verilator)"
 	@echo "  sim          run the testbench        GUI=1 opens the waveform window"
+	@echo "                                    TEST=name runs one testcase (default: all)"
+	@echo "  list-tests   show the testcase names"
 	@echo "  waves        reopen waves saved by: make sim WAVES=1"
 	@echo "  regress      sim for every width in WIDTHS"
 	@echo "  synth        synthesize, write reports and netlist"
@@ -60,7 +66,7 @@ help:
 	@echo "  all          lint, sim, synth, gatesim for one WIDTH"
 	@echo "  clean        delete $(WORK)"
 	@echo ""
-	@echo "  WIDTH=$(WIDTH)  GUI=$(GUI)  WAVES=$(WAVES)  NTESTS=$(NTESTS)  SEED=$(SEED)  EXH_MAX=$(EXH_MAX)"
+	@echo "  TEST=$(TEST)  WIDTH=$(WIDTH)  GUI=$(GUI)  WAVES=$(WAVES)  NTESTS=$(NTESTS)  SEED=$(SEED)  EXH_MAX=$(EXH_MAX)"
 	@echo "  PART=$(PART)  PERIOD=$(PERIOD) (ns)  WIDTHS='$(WIDTHS)'  JOBS=$(JOBS)"
 	@echo "  TB_FILE=$(TB_FILE)"
 	@echo "  TB_TOP=$(TB_TOP)  PASS_STR='$(PASS_STR)' (text a passing testbench must print)"
@@ -86,8 +92,8 @@ $(SYN)/.config: FORCE
 	$(call write_config,$(PART) $(PERIOD))
 
 # ---------------- Simulation: compile -> elaborate -> run ----------------
-$(SIM)/.done: $(RTL) $(TB_FILE) $(SIM)/.config
-	cd $(SIM) && xvlog -sv $(RTL) $(TB_FILE) -log xvlog.log
+$(SIM)/.done: $(RTL) $(TB_FILE) $(TEST_FILES) $(SIM)/.config
+	cd $(SIM) && xvlog -sv -i $(TEST_DIR) $(RTL) $(TB_FILE) -log xvlog.log
 	cd $(SIM) && xelab $(TB_TOP) -s snap -generic_top WIDTH=$(WIDTH) -timescale 1ns/1ps -debug typical -log xelab.log
 	@touch $@
 
@@ -110,6 +116,9 @@ else
 sim: $(SIM)/.done
 	$(call run_sim,$(SIM))
 endif
+
+list-tests:
+	@printf '%s\n' $(patsubst test_%,%,$(basename $(notdir $(TEST_FILES))))
 
 waves: need-display
 	@test -f $(SIM)/waves.wdb || { echo "No saved waves. Run: make sim WAVES=1 WIDTH=$(WIDTH)"; exit 1; }
@@ -138,8 +147,8 @@ schematic: need-display $(SYN)/.done
 # ---------------- Gate-level simulation ----------------
 # Same testbench, but the DUT is the netlist. glbl and unisims_ver are
 # Xilinx's models of the FPGA cells.
-$(GATE)/.done: $(SYN)/.done $(TB_FILE) $(GATE)/.config
-	cd $(GATE) && xvlog -sv -d GATE_SIM $(SYN)/$(TOP)_netlist.v $(TB_FILE) -log xvlog.log
+$(GATE)/.done: $(SYN)/.done $(TB_FILE) $(TEST_FILES) $(GATE)/.config
+	cd $(GATE) && xvlog -sv -i $(TEST_DIR) -d GATE_SIM $(SYN)/$(TOP)_netlist.v $(TB_FILE) -log xvlog.log
 	cd $(GATE) && xelab $(TB_TOP) glbl -L unisims_ver -s snap -generic_top WIDTH=$(WIDTH) \
 	    -timescale 1ns/1ps -debug typical -log xelab.log
 	@touch $@

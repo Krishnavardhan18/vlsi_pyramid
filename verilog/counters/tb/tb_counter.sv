@@ -31,8 +31,7 @@ module tb_counter #(
   always @(posedge clk) begin
     #1;
     if (rst_n) begin
-        exp_tc = en && ((up && exp_count == '1) || (!up && exp_count == '0));
-        // TODO: exp_tc from spec section 4 (with your !load decision)
+      exp_tc = en && ((up && exp_count == '1) || (!up && exp_count == '0));
       checks++;
       if (count !== exp_count || tc !== exp_tc) begin
         errors++;
@@ -74,159 +73,83 @@ module tb_counter #(
     @(negedge clk); load = 0; d = ~value;  // a stuck load would now be visible
   endtask
 
-  initial begin
-    logic [WIDTH-1:0] v;   // expected count, wraps like the counter does
+  // ---------------- Testcases ----------------
+  // One task per file in tb/tests. To add test "foo":
+  //   1. create tests/test_foo.svh containing: task automatic test_foo();
+  //   2. below, add its `include, its name in all_tests, and its case line
+  // Every test starts at a negedge just after reset, with
+  // count = 0, en = 0, load = 0, up = 1.
+  `include "test_reset_during_count.svh"
+  `include "test_load_disabled.svh"
+  `include "test_load_and_enable.svh"
+  `include "test_enable_hold.svh"
+  `include "test_up_wrap.svh"
+  `include "test_down_wrap.svh"
+  `include "test_direction_change.svh"
+  `include "test_tc_enable_low.svh"
+  `include "test_tc_alignment.svh"
+  `include "test_reset_priority.svh"
+  `include "test_tc_load_unmasked.svh"
+  `include "test_random.svh"
 
-    $dumpfile("counter.vcd");
-    $dumpvars(0, tb_counter);
+  string all_tests[] = '{
+    "reset_during_count",
+    "load_disabled",
+    "load_and_enable",
+    "enable_hold",
+    "up_wrap",
+    "down_wrap",
+    "direction_change",
+    "tc_enable_low",
+    "tc_alignment",
+    "reset_priority",
+    "tc_load_unmasked",
+    "random"
+  };
 
+  task automatic apply_reset();
     rst_n = 0; en = 0; up = 1; load = 0; d = '0;
     repeat (2) @(negedge clk);
     rst_n = 1;
+  endtask
 
-    // scenario 4: count up 5 cycles, then hold 3 cycles
-    @(negedge clk); en = 1; up = 1;
-    repeat (5) @(negedge clk);
-    en = 0;
-    repeat (3) @(negedge clk);
-
-    // scenario 1: reset during counting
-    en = 1; up = 1;
-    repeat (2) @(posedge clk);
-    #3;                               // between edges: clk rose 3 ns ago, falls in 2 ns
-    if (count === '0) begin           // reset from 0 would prove nothing
-      errors++;
-      $display("FAIL t=%0t scenario 1: count is already 0 before reset", $time);
-    end
-    rst_n = 0;
-    #1 check_count('0, "async reset, no clock edge");
-    repeat (2) @(posedge clk);
-    #1 check_count('0, "reset held with en=1");
-    @(negedge clk); rst_n = 1;        // release away from the active edge
-    #1 check_count('0, "reset released, before next edge");
-    @(posedge clk);
-    #1 check_count(1, "first count after reset");
+  task automatic run_test(input string name);
+    int start_checks, start_errors;
+    @(negedge clk);                  // let the checker finish the previous test
+    start_checks = checks;
+    start_errors = errors;
+    apply_reset();
+    case (name)
+      "reset_during_count": test_reset_during_count();
+      "load_disabled":      test_load_disabled();
+      "load_and_enable":    test_load_and_enable();
+      "enable_hold":        test_enable_hold();
+      "up_wrap":            test_up_wrap();
+      "down_wrap":          test_down_wrap();
+      "direction_change":   test_direction_change();
+      "tc_enable_low":      test_tc_enable_low();
+      "tc_alignment":       test_tc_alignment();
+      "reset_priority":     test_reset_priority();
+      "tc_load_unmasked":   test_tc_load_unmasked();
+      "random":             test_random();
+      default: $fatal(1, "Unknown TEST=%s. Run: make list-tests", name);
+    endcase
     @(negedge clk);
-    en = 0;
+    $display("[%s] %s: %0d checks, %0d errors", errors == start_errors ? "PASS" : "FAIL",
+             name, checks - start_checks, errors - start_errors);
+  endtask
 
-    // scenario 2: load while disabled (load does not need en), then hold
-    @(negedge clk); load = 1; en = 0; d = '1;
-    @(posedge clk);
-    #1 check_count('1, "load while disabled");
-    @(negedge clk); load = 0; d = '0; // new d must be ignored now
-    repeat (3) begin
-      @(posedge clk);
-      #1 check_count('1, "hold after load");
-    end
-    @(negedge clk);
+  // ---------------- Main ----------------
+  initial begin
+    string test_name;
+    $dumpfile("counter.vcd");
+    $dumpvars(0, tb_counter);
 
-    // scenario 3: load and enable at the same time (load takes precedence)
-    // count is all ones here, so d must not be 0: counting up would also give 0
-    @(negedge clk); load = 1; en = 1; d = 1;
-    @(posedge clk);
-    #1 check_count(1, "load takes precedence over enable");
-    @(negedge clk); load = 0; d = '1;
-    for (int i = 1; i <= 3; i++) begin
-      @(posedge clk);
-      #1 check_count(1 + i, "counting up after load"); // wraps to WIDTH bits
-    end
-
-    @(negedge clk); en = 0;
-    repeat (3) begin
-      @(posedge clk);
-      #1 check_count(1 + 3, "hold after counting");
-    end
-    @(negedge clk);
-
-    // scenario 5: up-count wrap-around, MAX-1 -> MAX -> 0 -> 1
-    en = 0; up = 1;
-    load_value(MAX - 1);
-    en = 1;
-    for (int i = 1; i <= 3; i++) begin
-      v = MAX - 1 + i;
-      step(v, v == MAX, "up wrap");
-    end
-    @(negedge clk);
-
-    // scenario 6: down-count wrap-around, 2 -> 1 -> 0 -> MAX -> MAX-1
-    en = 0; up = 0;
-    load_value(2);
-    en = 1;
-    for (int i = 1; i <= 4; i++) begin
-      v = 2 - i;
-      step(v, v == 0, "down wrap");
-    end
-    @(negedge clk);
-
-    // scenario 7: direction change while enabled, up 3, down 2, up 2
-    en = 0; up = 1;
-    load_value(0);
-    v = 0;
-    en = 1;
-    repeat (3) begin v++; step(v, v == MAX, "direction: up"); end
-    @(negedge clk); up = 0;
-    repeat (2) begin v--; step(v, v == 0, "direction: up to down"); end
-    @(negedge clk); up = 1;
-    repeat (2) begin v++; step(v, v == MAX, "direction: down to up"); end
-    @(negedge clk);
-
-    // scenario 8: terminal count with enable low, at MAX and then at 0
-    en = 0; up = 1;
-    load_value(MAX - 1);
-    en = 1;
-    step(MAX, 1, "reach MAX");
-    @(negedge clk); en = 0;
-    #1 check_tc(0, "en low at MAX, no clock edge");
-    repeat (3) step(MAX, 0, "hold at MAX");
-    @(negedge clk);
-
-    up = 0;
-    load_value(1);
-    en = 1;
-    step(0, 1, "reach 0");
-    @(negedge clk); en = 0;
-    #1 check_tc(0, "en low at 0, no clock edge");
-    repeat (3) step(0, 0, "hold at 0");
-    @(negedge clk);
-
-    // scenario 9: tc cycle alignment, MAX-2 -> MAX-1 -> MAX -> 0
-    // tc must last for the whole MAX cycle: check after its first edge and
-    // again 1 ns before the edge that wraps the count
-    en = 0; up = 1;
-    load_value(MAX - 2);
-    en = 1;
-    for (int i = 1; i <= 3; i++) begin
-      v = MAX - 2 + i;
-      step(v, v == MAX, "tc alignment, start of cycle");
-      @(negedge clk);
-      #4 check_tc(v == MAX, "tc alignment, end of cycle");
-    end
-    @(posedge clk);
-    @(negedge clk);
-
-    // spec section 4: tc is not masked by load
-    en = 0; up = 1;
-    load_value(MAX);
-    en = 1; load = 1; d = 1;
-    #1 check_tc(1, "tc not masked by load");
-    @(negedge clk);
-
-    // scenario 10: reset priority over load and enable
-    // d is not 0, and count starts at 1, so only reset can give 0
-    en = 0; load = 0; up = 1;
-    load_value(1);
-    load = 1; en = 1; d = '1;
-    #2 rst_n = 0;                     // between edges
-    #1 check_count('0, "reset beats load and en, no clock edge");
-    repeat (2) step(0, 0, "reset held with load=1 en=1");
-    @(negedge clk); rst_n = 1;
-    #1 check_count('0, "reset released with load=1, before next edge");
-    @(posedge clk);
-    #1 check_count('1, "load works after reset");
-    @(negedge clk); load = 0; en = 0;
-
-    // all 10 directed scenarios from spec section 7 are above
-    // TODO: random phase (see below)
+    if (!$value$plusargs("TEST=%s", test_name)) test_name = "all";
+    if (test_name == "all")
+      foreach (all_tests[i]) run_test(all_tests[i]);
+    else
+      run_test(test_name);
 
     $display("%0d checks, %0d errors", checks, errors);
     // The Makefile searches the log for these exact strings
