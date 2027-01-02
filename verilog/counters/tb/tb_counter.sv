@@ -145,9 +145,11 @@ module tb_counter #(
     $dumpfile("counter.vcd");
     $dumpvars(0, tb_counter);
 
-    // TODO: remaining scenarios from spec section 7 (done: 1, 4)
-    // TODO: random phase (see below)
-    // new file will get added with individual testcases from now. You will have only a tb_top
+    if (!$value$plusargs("TEST=%s", test_name)) test_name = "all";
+    if (test_name == "all")
+      foreach (all_tests[i]) run_test(all_tests[i]);
+    else
+      run_test(test_name);
 
     $display("%0d checks, %0d errors", checks, errors);
     // The Makefile searches the log for these exact strings
